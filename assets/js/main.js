@@ -142,11 +142,15 @@
       entry.target.classList.add('is-visible');
       observer.unobserve(entry.target);
     });
-  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.05 });
+  }, { rootMargin: '0px 0px -6% 0px', threshold: 0.08 });
 
-  targets.forEach(function (el, index) {
-    // Small stagger so a row of cards arrives in sequence, not as a block.
-    el.style.transitionDelay = (index % 4) * 70 + 'ms';
+  // Stagger siblings that share a parent grid/list so a row arrives in sequence.
+  var groupDelay = new WeakMap();
+  targets.forEach(function (el) {
+    var parent = el.parentElement;
+    var i = groupDelay.get(parent) || 0;
+    el.style.transitionDelay = (i % 4) * 70 + 'ms';
+    groupDelay.set(parent, i + 1);
     observer.observe(el);
   });
 })();
