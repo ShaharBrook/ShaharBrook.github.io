@@ -53,27 +53,30 @@
      front of --font-sans. Avoid Google Fonts <link> tags — they cost a
      round-trip before text can render.
      ------------------------------------------------------------------- */
+  /* System stack only — zero font network requests, instant first paint. */
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
-               Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+               "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
                "Liberation Mono", monospace;
 
-  /* Fluid type: min size on a phone, max on desktop, no media queries. */
+  /* Fluid type: min size on a phone, max on desktop, no media queries.
+     step-4 tops out a touch under 4rem so long hero lines stay readable. */
   --step--1: clamp(0.84rem, 0.81rem + 0.15vw, 0.92rem);
   --step-0:  clamp(1rem,    0.97rem + 0.16vw, 1.09rem);
   --step-1:  clamp(1.16rem, 1.09rem + 0.34vw, 1.38rem);
   --step-2:  clamp(1.4rem,  1.26rem + 0.68vw, 1.85rem);
-  --step-3:  clamp(1.75rem, 1.5rem  + 1.25vw, 2.6rem);
-  --step-4:  clamp(2.2rem,  1.65rem + 2.75vw, 4rem);
+  --step-3:  clamp(1.75rem, 1.5rem  + 1.25vw, 2.5rem);
+  --step-4:  clamp(2.05rem, 1.55rem + 2.4vw, 3.55rem);
 
   /* ---- Space & shape ---------------------------------------------------- */
   --gutter:      clamp(1.15rem, 4vw, 2rem);
   --measure:     68ch;                   /* max readable line length */
   --container:   1120px;
-  --section-y:   clamp(4rem, 9vw, 7.5rem);
+  --section-y:   clamp(3.75rem, 8.5vw, 7rem);
   --radius:      14px;
   --radius-lg:   20px;
   --radius-pill: 999px;
+  --ease-out:    cubic-bezier(0.22, 1, 0.36, 1);
 
   --shadow-sm: 0 1px 2px rgba(13, 17, 23, 0.05);
   --shadow-md: 0 4px 16px -6px rgba(13, 17, 23, 0.12);
@@ -259,19 +262,20 @@ html[lang="he"] .case-label { letter-spacing: 0.02em; }
 
 .section-head {
   max-width: 40rem;
-  margin-bottom: clamp(2.25rem, 5vw, 3.5rem);
+  margin-bottom: clamp(2rem, 4.5vw, 3.25rem);
 }
 
 .section-title {
   font-size: var(--step-3);
-  margin-top: 0.5rem;
+  margin-top: 0.45rem;
 }
 
 .section-lead {
-  margin-top: 1rem;
+  margin-top: 0.9rem;
   font-size: var(--step-1);
   color: var(--ink-3);
   line-height: 1.55;
+  max-width: 36rem;
 }
 
 .eyebrow {
@@ -323,7 +327,8 @@ html[lang="he"] .case-label { letter-spacing: 0.02em; }
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.16s ease, border-color 0.16s ease,
-              transform 0.16s ease, box-shadow 0.16s ease;
+              color 0.16s ease, transform 0.16s var(--ease-out),
+              box-shadow 0.16s ease;
 }
 
 .btn-lg { --btn-py: 0.9rem; --btn-px: 1.6rem; font-size: var(--step-0); }
@@ -334,15 +339,23 @@ html[lang="he"] .case-label { letter-spacing: 0.02em; }
   color: var(--accent-ink);
   box-shadow: var(--shadow-md);
 }
-.btn-primary:hover { background: var(--accent-hover); transform: translateY(-1px); }
-.btn-primary:active { transform: translateY(0); }
+.btn-primary:hover {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-lg);
+}
+.btn-primary:active { transform: translateY(0); box-shadow: var(--shadow-md); }
 
 .btn-ghost {
   background: transparent;
   color: var(--ink);
   border-color: var(--line);
 }
-.btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+.btn-ghost:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 
 .btn-icon { width: 1.1em; height: 1.1em; flex: none; }
 
@@ -427,30 +440,54 @@ code {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease,
+              transform 0.18s var(--ease-out);
 }
-.card:hover {
+.card:hover,
+.card:focus-within {
   border-color: var(--accent-line);
   box-shadow: var(--shadow-md);
   transform: translateY(-2px);
 }
 
+/* Icon beside the title — avoids the stacked "AI feature card" anti-pattern. */
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+
 .card-icon {
   display: grid;
   place-items: center;
-  width: 2.6rem;
-  height: 2.6rem;
-  margin-bottom: 1.1rem;
+  flex: none;
+  width: 2.4rem;
+  height: 2.4rem;
   border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent);
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
-.card-icon svg { width: 1.4rem; height: 1.4rem; }
+.card:hover .card-icon,
+.card:focus-within .card-icon {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.card-icon svg { width: 1.3rem; height: 1.3rem; }
 
-.card-title { font-size: var(--step-1); }
+.card-titles {
+  flex: 1;
+  min-width: 0;
+  padding-block: 0.2rem;
+}
+
+.card-title {
+  font-size: var(--step-1);
+  line-height: 1.25;
+}
 
 .card-body {
-  margin-top: 0.65rem;
+  margin-top: 0.85rem;
   color: var(--ink-2);
   font-size: var(--step-0);
 }
@@ -529,13 +566,19 @@ code {
   color: var(--ink);
   text-decoration: none;
   letter-spacing: -0.02em;
+  transition: color 0.15s ease;
 }
+.wordmark:hover { color: var(--accent); }
 .wordmark-mark {
   width: 0.7rem;
   height: 0.7rem;
   border-radius: 3px;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  transition: box-shadow 0.18s ease;
+}
+.wordmark:hover .wordmark-mark {
+  box-shadow: 0 0 0 5px var(--accent-soft);
 }
 
 .site-nav { margin-inline-start: auto; }
@@ -574,7 +617,7 @@ code {
 
 .hero {
   position: relative;
-  padding-block: clamp(3.5rem, 11vw, 8rem) clamp(3.5rem, 8vw, 6rem);
+  padding-block: clamp(3rem, 9vw, 7rem) clamp(3rem, 7vw, 5.5rem);
   overflow: hidden;
 }
 
@@ -590,10 +633,10 @@ code {
   pointer-events: none;
 }
 
-.hero-inner { position: relative; max-width: 54rem; }
+.hero-inner { position: relative; max-width: 52rem; }
 
 .hero-title {
-  margin-top: 1rem;
+  margin-top: 0.85rem;
   font-size: var(--step-4);
   letter-spacing: -0.032em;
   font-weight: 700;
@@ -603,8 +646,8 @@ code {
 .nowrap { white-space: nowrap; }
 
 .hero-sub {
-  margin-top: 1.4rem;
-  max-width: 46rem;
+  margin-top: 1.25rem;
+  max-width: 42rem;
   font-size: var(--step-1);
   line-height: 1.55;
   color: var(--ink-2);
@@ -614,7 +657,7 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  margin-top: 2.2rem;
+  margin-top: 1.9rem;
 }
 
 /* Full-width stacked buttons on small phones — bigger tap targets. */
@@ -657,9 +700,15 @@ code {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease,
+              transform 0.18s var(--ease-out);
 }
-.case:hover { border-color: var(--accent-line); box-shadow: var(--shadow-md); }
+.case:hover,
+.case:focus-within {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
 
 .case-head {
   display: flex;
@@ -692,9 +741,12 @@ code {
   font-weight: 600;
   text-decoration: none;
   border-bottom: 1px solid var(--accent-line);
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease;
 }
-.case-link:hover { border-bottom-color: var(--accent); }
+.case-link:hover {
+  color: var(--accent-hover);
+  border-bottom-color: var(--accent);
+}
 /* The external-link glyph is a convention, not a direction — never mirror it. */
 .case-link svg { width: 0.85em; height: 0.85em; flex: none; }
 
@@ -913,14 +965,19 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.3rem 0.15rem;
+  min-height: 2.75rem;                   /* comfortable touch target */
+  padding: 0.45rem 0.35rem;
   color: var(--ink-3);
   font-size: var(--step--1);
   font-weight: 550;
   text-decoration: none;
-  transition: color 0.15s ease;
+  border-radius: 8px;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
-.socials a:hover { color: var(--accent); }
+.socials a:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 .socials svg { width: 1.05rem; height: 1.05rem; }
 
 /* ---- Footer ------------------------------------------------------------- */
@@ -943,22 +1000,69 @@ code {
    6. MOTION & PRINT
    ========================================================================== */
 
+/* Hero entrance: a short stagger on first paint. Scroll-reveal covers the rest. */
+@keyframes hero-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.js .hero-inner > .eyebrow,
+.js .hero-inner > .hero-title,
+.js .hero-inner > .hero-sub,
+.js .hero-inner > .hero-actions,
+.js .hero-inner > .hero-proof {
+  animation: hero-rise 0.55s var(--ease-out) both;
+}
+.js .hero-inner > .eyebrow      { animation-delay: 0.04s; }
+.js .hero-inner > .hero-title   { animation-delay: 0.1s; }
+.js .hero-inner > .hero-sub     { animation-delay: 0.18s; }
+.js .hero-inner > .hero-actions { animation-delay: 0.26s; }
+.js .hero-inner > .hero-proof   { animation-delay: 0.34s; }
+
 /* Scroll-reveal. Elements are visible by default and only hidden once JS
    confirms it is running — so the page is never blank without JavaScript. */
 .js .reveal {
   opacity: 0;
-  transform: translateY(14px);
-  transition: opacity 0.5s ease, transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(12px);
+  transition: opacity 0.55s ease, transform 0.55s var(--ease-out);
 }
 .js .reveal.is-visible { opacity: 1; transform: none; }
 
+/* Prefer less motion: keep colour/border feedback, drop travel and fades.
+   Avoid the blunt `* { transition-duration: 0.01ms }` kill — it also
+   zeros useful hover/focus colour changes. */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .js .reveal { opacity: 1; transform: none; transition: none; }
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+
+  .js .hero-inner > .eyebrow,
+  .js .hero-inner > .hero-title,
+  .js .hero-inner > .hero-sub,
+  .js .hero-inner > .hero-actions,
+  .js .hero-inner > .hero-proof {
+    animation: none;
+  }
+
+  .js .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
+  .btn,
+  .card,
+  .case,
+  .shot {
+    transition: background-color 0.15s ease, border-color 0.15s ease,
+                color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .btn:hover,
+  .btn:active,
+  .card:hover,
+  .card:focus-within,
+  .case:hover,
+  .case:focus-within,
+  .shot:hover {
+    transform: none;
   }
 }
 
