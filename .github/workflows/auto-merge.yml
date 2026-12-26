@@ -1,0 +1,322 @@
+# Auto-merge agent PRs into main once CI is green.
+# Only touches open, non-draft PRs from same-repo branches named cursor/*.
+# Skips PRs labeled needs-review or do-not-merge.
+name: Auto-merge
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, synchronize, labeled, unlabeled, reopened]
+  check_suite:
+    types: [completed]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  status: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  # Prefer PR number when present; otherwise pin to the head SHA so completion
+  # events for the same commit share one in-flight run.
+  group: auto-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.event.check_suite.head_sha || github.event.sha || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    name: Auto-merge eligible PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    # Avoid recursive / noisy runs from our own merge commit path.
+    if: github.actor != 'dependabot[bot]'
+    steps:
+      - name: Resolve PR number
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CS_PR_NUMBER: ${{ github.event.check_suite.pull_requests[0].number }}
+          WR_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          STATUS_SHA: ${{ github.event.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NUMBER=""
+          case "$EVENT_NAME" in
+            pull_request)
+              NUMBER="$PR_NUMBER"
+              ;;
+            check_suite)
+              NUMBER="${CS_PR_NUMBER:-}"
+              ;;
+            workflow_run)
+              NUMBER="${WR_PR_NUMBER:-}"
+              ;;
+            status)
+              # Find open PRs whose head SHA matches this status commit.
+              NUMBER="$(gh api "repos/${REPO}/commits/${STATUS_SHA}/pulls" \
+                --jq '[.[] | select(.state=="open" and .base.ref=="main")][0].number // empty')"
+              ;;
+          esac
+
+          if [ -z "${NUMBER}" ]; then
+            echo "No associated PR — nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "number=${NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "Resolved PR #${NUMBER}"
+
+      - name: Evaluate eligibility and merge
+        if: steps.pr.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          THIS_WORKFLOW: Auto-merge
+          MAX_WAIT_SECONDS: "1800"
+          POLL_SECONDS: "30"
+        run: |
+          set -euo pipefail
+
+          comment_once() {
+            local body="$1"
+            local marker="<!-- auto-merge-bot -->"
+            local existing
+            existing="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+              --jq "[.[] | select(.body | contains(\"${marker}\"))] | length")"
+            if [ "$existing" = "0" ]; then
+              # Single-line body keeps this workflow file valid YAML.
+              gh pr comment "$PR_NUMBER" --repo "$REPO" --body "${marker} ${body}"
+            else
+              echo "Failure comment already present — not posting again."
+            fi
+          }
+
+          # --- Load PR metadata ---
+          PR_JSON="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json \
+            number,state,isDraft,baseRefName,headRefName,headRepository,headRepositoryOwner,labels,mergeable,headRefOid,url)"
+
+          echo "$PR_JSON" | jq '{number,state,isDraft,baseRefName,headRefName,mergeable,headRefOid,labels:[.labels[].name]}'
+
+          STATE="$(echo "$PR_JSON" | jq -r .state)"
+          IS_DRAFT="$(echo "$PR_JSON" | jq -r .isDraft)"
+          BASE="$(echo "$PR_JSON" | jq -r .baseRefName)"
+          HEAD_REF="$(echo "$PR_JSON" | jq -r .headRefName)"
+          HEAD_SHA="$(echo "$PR_JSON" | jq -r .headRefOid)"
+          MERGEABLE="$(echo "$PR_JSON" | jq -r .mergeable)"
+          HEAD_OWNER="$(echo "$PR_JSON" | jq -r '.headRepositoryOwner.login // empty')"
+          REPO_OWNER="${REPO%%/*}"
+          LABELS="$(echo "$PR_JSON" | jq -r '[.labels[].name] | join(",")')"
+
+          # --- Hard eligibility gates (quiet exit — not failures) ---
+          if [ "$STATE" != "OPEN" ]; then
+            echo "PR is not open ($STATE). Skip."
+            exit 0
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "PR is a draft. Skip."
+            exit 0
+          fi
+          if [ "$BASE" != "main" ]; then
+            echo "PR does not target main (base=$BASE). Skip."
+            exit 0
+          fi
+          case "$HEAD_REF" in
+            cursor/*) ;;
+            *)
+              echo "Head branch '$HEAD_REF' is not cursor/*. Skip."
+              exit 0
+              ;;
+          esac
+          if [ "$HEAD_OWNER" != "$REPO_OWNER" ]; then
+            echo "PR is from a fork ($HEAD_OWNER). Skip."
+            exit 0
+          fi
+          if echo "$LABELS" | tr ',' '\n' | grep -qx 'needs-review'; then
+            echo "Label needs-review present. Skip (waiting for Shahar)."
+            exit 0
+          fi
+          if echo "$LABELS" | tr ',' '\n' | grep -qx 'do-not-merge'; then
+            echo "Label do-not-merge present. Skip."
+            exit 0
+          fi
+          if [ "$MERGEABLE" = "CONFLICTING" ]; then
+            echo "PR has merge conflicts. Skip."
+            comment_once "Auto-merge skipped: this PR has merge conflicts with \`main\`. Resolve them and push again."
+            exit 0
+          fi
+
+          # Refresh mergeable if GitHub has not computed it yet.
+          if [ "$MERGEABLE" = "UNKNOWN" ] || [ -z "$MERGEABLE" ] || [ "$MERGEABLE" = "null" ]; then
+            echo "Mergeable state unknown — waiting briefly for GitHub to compute it."
+            sleep 10
+            MERGEABLE="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeable --jq .mergeable)"
+            if [ "$MERGEABLE" = "CONFLICTING" ]; then
+              comment_once "Auto-merge skipped: this PR has merge conflicts with \`main\`. Resolve them and push again."
+              exit 0
+            fi
+          fi
+
+          # --- Wait for checks on head SHA ---
+          deadline=$((SECONDS + MAX_WAIT_SECONDS))
+          FAILED=0
+          PENDING=1
+          REAL_CHECKS=0
+
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            FAILED=0
+            PENDING=0
+            REAL_CHECKS=0
+
+            # Check runs (Actions + external Checks API apps)
+            CHECKS_JSON="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs" --paginate \
+              --jq '[.check_runs[] | {name,status,conclusion,app:.app.slug}]')"
+
+            # Commit statuses (older status API — Railway/Vercel sometimes use this)
+            STATUSES_JSON="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/status" \
+              --jq '{state,statuses:[.statuses[] | {context,state}]}')"
+
+            echo "Check runs:"
+            echo "$CHECKS_JSON" | jq -c '.[]'
+            echo "Combined status: $(echo "$STATUSES_JSON" | jq -r .state)"
+            echo "$STATUSES_JSON" | jq -c '.statuses[]'
+
+            # Evaluate check runs (ignore this workflow's own job)
+            while IFS= read -r row; do
+              [ -z "$row" ] && continue
+              NAME="$(echo "$row" | jq -r .name)"
+              STATUS="$(echo "$row" | jq -r .status)"
+              CONCLUSION="$(echo "$row" | jq -r .conclusion)"
+
+              # Ignore our own auto-merge job / workflow check
+              case "$NAME" in
+                "Auto-merge"*|"Auto-merge eligible PR"|*"auto-merge"*)
+                  echo "Ignoring self check: $NAME"
+                  continue
+                  ;;
+              esac
+
+              REAL_CHECKS=$((REAL_CHECKS + 1))
+
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$((PENDING + 1))
+                echo "Pending check run: $NAME ($STATUS)"
+                continue
+              fi
+
+              case "$CONCLUSION" in
+                success|neutral|skipped) ;;
+                *)
+                  FAILED=$((FAILED + 1))
+                  echo "Failed check run: $NAME ($CONCLUSION)"
+                  ;;
+              esac
+            done < <(echo "$CHECKS_JSON" | jq -c '.[]')
+
+            # Evaluate commit statuses (ignore GitHub's own combined rollup contexts we already cover via checks)
+            while IFS= read -r row; do
+              [ -z "$row" ] && continue
+              CONTEXT="$(echo "$row" | jq -r .context)"
+              STATE="$(echo "$row" | jq -r .state)"
+
+              case "$CONTEXT" in
+                "Auto-merge"*|*auto-merge*)
+                  echo "Ignoring self status: $CONTEXT"
+                  continue
+                  ;;
+              esac
+
+              REAL_CHECKS=$((REAL_CHECKS + 1))
+
+              case "$STATE" in
+                success|neutral|skipped) ;;
+                pending)
+                  PENDING=$((PENDING + 1))
+                  echo "Pending status: $CONTEXT"
+                  ;;
+                *)
+                  FAILED=$((FAILED + 1))
+                  echo "Failed status: $CONTEXT ($STATE)"
+                  ;;
+              esac
+            done < <(echo "$STATUSES_JSON" | jq -c '.statuses[]')
+
+            if [ "$FAILED" -gt 0 ]; then
+              echo "One or more checks failed — will not merge."
+              comment_once "Auto-merge skipped: one or more CI checks failed on \`${HEAD_SHA:0:7}\`. Fix the failures (or push a fix) and this workflow will retry."
+              exit 0
+            fi
+
+            # No check runs registered yet (CI still queuing) — keep waiting.
+            if [ "$REAL_CHECKS" -eq 0 ]; then
+              echo "No checks registered yet on ${HEAD_SHA:0:7} — waiting for CI to start."
+              sleep "$POLL_SECONDS"
+              NEW_SHA="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)"
+              if [ "$NEW_SHA" != "$HEAD_SHA" ]; then
+                echo "Head SHA changed ($HEAD_SHA -> $NEW_SHA). Restarting wait on new commit."
+                HEAD_SHA="$NEW_SHA"
+              fi
+              continue
+            fi
+
+            if [ "$PENDING" -eq 0 ]; then
+              break
+            fi
+
+            echo "Waiting for $PENDING pending check(s)… (${POLL_SECONDS}s)"
+            sleep "$POLL_SECONDS"
+
+            # Refresh head SHA in case of a new push mid-wait
+            NEW_SHA="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)"
+            if [ "$NEW_SHA" != "$HEAD_SHA" ]; then
+              echo "Head SHA changed ($HEAD_SHA -> $NEW_SHA). Restarting wait on new commit."
+              HEAD_SHA="$NEW_SHA"
+            fi
+          done
+
+          if [ "$PENDING" -gt 0 ]; then
+            echo "Timed out waiting for checks."
+            comment_once "Auto-merge timed out waiting for checks on \`${HEAD_SHA:0:7}\` (~30 minutes). Re-run checks or push again to retry."
+            exit 0
+          fi
+
+          if [ "$REAL_CHECKS" -lt 1 ]; then
+            echo "No real checks found besides auto-merge — refusing to merge."
+            comment_once "Auto-merge skipped: no CI checks were found on this commit (besides auto-merge itself). Add or fix CI, then push again."
+            exit 0
+          fi
+
+          # Re-check labels and draft state right before merge (race safety)
+          PR_JSON="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json isDraft,labels,state,mergeable)"
+          if [ "$(echo "$PR_JSON" | jq -r .state)" != "OPEN" ]; then
+            echo "PR no longer open. Skip."
+            exit 0
+          fi
+          if [ "$(echo "$PR_JSON" | jq -r .isDraft)" = "true" ]; then
+            echo "PR became a draft. Skip."
+            exit 0
+          fi
+          LABELS="$(echo "$PR_JSON" | jq -r '[.labels[].name] | join(",")')"
+          if echo "$LABELS" | tr ',' '\n' | grep -qx 'needs-review'; then
+            echo "needs-review added while waiting. Skip."
+            exit 0
+          fi
+          if echo "$LABELS" | tr ',' '\n' | grep -qx 'do-not-merge'; then
+            echo "do-not-merge added while waiting. Skip."
+            exit 0
+          fi
+          if [ "$(echo "$PR_JSON" | jq -r .mergeable)" = "CONFLICTING" ]; then
+            comment_once "Auto-merge skipped: this PR has merge conflicts with \`main\`. Resolve them and push again."
+            exit 0
+          fi
+
+          echo "All checks green ($REAL_CHECKS real check(s)). Merging PR #${PR_NUMBER} with a merge commit."
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --merge --delete-branch
+          echo "Merged."

@@ -1,0 +1,50 @@
+# Minimal CI for this static GitHub Pages site (no build step, no dependencies).
+# Exists so auto-merge has at least one real check to wait on.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Site checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify required files
+        run: |
+          set -euo pipefail
+          test -f index.html
+          test -f assets/css/styles.css
+          test -f assets/js/main.js
+          test -f .nojekyll
+          test -f robots.txt
+          test -f sitemap.xml
+          echo "Required site files present."
+
+      - name: No leftover fill placeholders
+        run: |
+          set -euo pipefail
+          if grep -n 'class="fill"' index.html; then
+            echo "::error::Found leftover placeholder fill classes in index.html"
+            exit 1
+          fi
+          echo "No fill placeholders."
+
+      - name: Basic HTML sanity
+        run: |
+          set -euo pipefail
+          grep -q '<!doctype html>' index.html
+          grep -q '</html>' index.html
+          grep -q 'assets/css/styles.css' index.html
+          grep -q 'assets/js/main.js' index.html
+          echo "HTML sanity checks passed."
